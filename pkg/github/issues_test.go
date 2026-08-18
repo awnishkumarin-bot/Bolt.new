@@ -1823,8 +1823,8 @@ func Test_CreateIssue(t *testing.T) {
 				"repo":   "repo",
 				"title":  "Issue with fields",
 				"issue_fields": []any{
-					map[string]any{"field_name": "Priority", "field_option_name": "P1"},
-					map[string]any{"field_name": "Customer", "value": "Acme"},
+					map[string]any{"field_name": "Priority", "field_option_name": "P1", "delete": false},
+					map[string]any{"field_name": "Customer", "value": "Acme", "delete": false},
 				},
 			},
 			expectError: false,
@@ -1866,6 +1866,21 @@ func Test_CreateIssue(t *testing.T) {
 			},
 			expectError:    false,
 			expectedErrMsg: "cannot specify both value and field_option_name",
+		},
+		{
+			name:         "issue_fields rejects delete true with value",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"method": "create",
+				"owner":  "owner",
+				"repo":   "repo",
+				"title":  "Invalid fields",
+				"issue_fields": []any{
+					map[string]any{"field_name": "Start date", "value": "2026-08-14", "delete": true},
+				},
+			},
+			expectError:    false,
+			expectedErrMsg: "cannot specify 'delete' together with 'value' or 'field_option_name'",
 		},
 	}
 
@@ -2094,6 +2109,84 @@ func Test_issueWriteHasNonFormParams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.want, hasNonFormParams(tc.args, issueWriteFormParams))
+		})
+	}
+}
+
+func Test_IssueWriteIssueFieldsDeleteSchema(t *testing.T) {
+	t.Parallel()
+
+	inputSchema := IssueWrite(translations.NullTranslationHelper).Tool.InputSchema.(*jsonschema.Schema)
+	deleteSchema := inputSchema.Properties["issue_fields"].Items.Properties["delete"]
+
+	assert.Equal(t, "boolean", deleteSchema.Type)
+	assert.Empty(t, deleteSchema.Enum)
+	assert.Contains(t, deleteSchema.Description, "When false or omitted, this property is ignored")
+}
+
+func Test_optionalIssueWriteFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		item    map[string]any
+		want    issueWriteFieldInput
+		wantErr string
+	}{
+		{
+			name: "delete false alongside a value is ignored",
+			item: map[string]any{"field_name": "Start date", "value": "2026-08-14", "delete": false, "field_option_name": ""},
+			want: issueWriteFieldInput{FieldName: "Start date", Value: "2026-08-14"},
+		},
+		{
+			name: "delete false alongside field_option_name is ignored",
+			item: map[string]any{"field_name": "Priority", "field_option_name": "High", "delete": false},
+			want: issueWriteFieldInput{FieldName: "Priority", FieldOptionName: "High"},
+		},
+		{
+			name: "delete true alone clears the field",
+			item: map[string]any{"field_name": "Start date", "delete": true},
+			want: issueWriteFieldInput{FieldName: "Start date", Delete: true},
+		},
+		{
+			name: "delete omitted with field_option_name",
+			item: map[string]any{"field_name": "Priority", "field_option_name": "High"},
+			want: issueWriteFieldInput{FieldName: "Priority", FieldOptionName: "High"},
+		},
+		{
+			name:    "delete true with a value is rejected",
+			item:    map[string]any{"field_name": "Start date", "value": "2026-08-14", "delete": true},
+			wantErr: "cannot specify 'delete' together with 'value' or 'field_option_name'",
+		},
+		{
+			name:    "delete true with field_option_name is rejected",
+			item:    map[string]any{"field_name": "Priority", "field_option_name": "High", "delete": true},
+			wantErr: "cannot specify 'delete' together with 'value' or 'field_option_name'",
+		},
+		{
+			name:    "delete false with nothing to set is rejected",
+			item:    map[string]any{"field_name": "Start date", "delete": false},
+			wantErr: "must specify either value or field_option_name",
+		},
+		{
+			name:    "delete with invalid type is rejected",
+			item:    map[string]any{"field_name": "Start date", "delete": "false"},
+			wantErr: "parameter delete is not of type bool",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := optionalIssueWriteFields(map[string]any{"issue_fields": []any{tc.item}})
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.want, got[0])
 		})
 	}
 }
